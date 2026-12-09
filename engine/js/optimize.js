@@ -6,7 +6,7 @@ const Opt = (() => {
   const DEF = {
     tariff: 0.125, co2: 0.45, cop: 3.0, T0: 10, TH: 15, occOn: 0.1,
     pumpShare: 0.15, pumpMin: 0.5, pumpExp: 2.0, vfdEff: 0.97,
-    fanMin: 0.3, oaFrac: 0.3, Rp: 2.5, Ra: 0.3, Tsp: 24,
+    fanMin: 0.3, fanMinOpt: null, oaFrac: 0.3, Rp: 2.5, Ra: 0.3, Tsp: 24,
     lightFrac: 0.6, always: 0.15, rooms: 660, fanBase: "damper",
   };
   const FAN = [0.0013, 0.147, 0.9506, -0.0998];            // VFD — ASHRAE 90.1 Appendix G, Table G3.1.3.15
@@ -41,6 +41,8 @@ const Opt = (() => {
     // B. ventilyatorlar + DCV
     const nOn = on.filter(Boolean).length, OAd = P.Rp * Nd + P.Ra * area, Vsup = OAd / P.oaFrac;
     const flow = rows.map((r, i) => (on[i] ? Math.max(P.fanMin, plrC[i], plrH[i], (P.Rp * r.occ + P.Ra * area) / Vsup) : 0));
+    const fMo = P.fanMinOpt == null ? P.fanMin : P.fanMinOpt;   // optimal rejimin minimumu (Həll yolu: zonal idarə); baza həmişə fanMin
+    const flowO = rows.map((r, i) => (on[i] ? Math.max(fMo, plrC[i], plrH[i], (P.Rp * r.occ + P.Ra * area) / Vsup) : 0));
     const baseCurve = P.fanBase === "cav" ? () => 1 : damperCurve;
     let den = 0; for (let i = 0; i < rows.length; i++) if (on[i]) den += baseCurve(flow[i]);
     const kwF = G.ahu / Math.max(1e-9, den);
@@ -48,7 +50,7 @@ const Opt = (() => {
     rows.forEach((r, i) => {
       if (!on[i]) { fanB.push(0); fanO.push(0); oaSave.push(0); return; }
       const OAr = P.Rp * r.occ + P.Ra * area, dV = Math.max(0, OAd - OAr) / 1000;
-      fanB.push(kwF * baseCurve(flow[i])); fanO.push((kwF * fanCurve(flow[i])) / P.vfdEff);
+      fanB.push(kwF * baseCurve(flow[i])); fanO.push((kwF * fanCurve(flowO[i])) / P.vfdEff);
       oaSave.push((1.2 * 1.006 * dV * Math.max(0, r.temp - P.Tsp)) / P.cop);
     });
     // C. işıqlandırma
@@ -65,7 +67,7 @@ const Opt = (() => {
     }
     out.dcvPart = sum(oaSave); out.fanPart = sum(fanB) - sum(fanO);
     out.meanFlow = sum(flow) / Math.max(1, nOn);
-    out.hourly = { on, plrC, flow, Ab: pumpB, Ao: pumpO, Bb: fanB, Bo: M.B.opt, Cb: litB, Co: litO };
+    out.hourly = { on, plrC, flow, flowO, cdh, Ab: pumpB, Ao: pumpO, Bb: fanB, Bo: M.B.opt, Cb: litB, Co: litO };
     const S = sum(Object.values(out.measures).map((m) => m.save));
     out.sum = { save: S, pctTotal: S / total, azn: S * P.tariff, co2t: (S * P.co2) / 1000, pctTarget: S / (G.cool + G.ahu + Elt) };
     return out;
@@ -92,7 +94,7 @@ const Opt = (() => {
     const work = new Map(R.days.map((d) => [d.day, !!d.work]));
     const rows = R.rows.map((r) => ({ h: r.h, work: !!work.get(r.day), temp: r.temp, occ: r.occ || 0, kwh: r.kwh, month: new Date(r.ts).getUTCMonth() + 1 }));
     const groups = {};
-    for (const g of R.groups || []) if (g.role in SHARE_DEF) groups[g.role] = (groups[g.role] || 0) + g.kwh;
+    for (const g of R.groups || []) { if (g.role in SHARE_DEF) groups[g.role] = (groups[g.role] || 0) + g.kwh; if (g.role === "heat") groups.plug = (groups.plug || 0) + g.kwh; }
     return { rows, groups, hasGroups: Object.keys(groups).length > 0 };
   }
   return { DEF, SHARE_DEF, simulate, range, fromR, fanCurve, damperCurve };
